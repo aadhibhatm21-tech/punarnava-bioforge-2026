@@ -14,7 +14,7 @@ from app.schemas import (
 )
 
 app = FastAPI(
-    title="PUNARVAVA Backend API",
+    title="PUNARNAVA Backend API",
     description="AI-Assisted Post-Hospitalisation Recovery — BioForge 2026",
     version="1.0.0",
 )
@@ -29,7 +29,7 @@ app.add_middleware(
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "app": "punarvava-backend", "version": "1.0.0"}
+    return {"status": "ok", "app": "punarnava-backend", "version": "1.0.0"}
 
 
 # ── Aadhishree's endpoints ────────────────────────────────────────────────────
