@@ -1,85 +1,81 @@
-# app/physio_eval.py
+# evaluate.py
 # Owner: Gaurikaa
-# Pure numeric angle scorer + MediaPipe Pose image integration
 
-import math
-from app.schemas import PhysioRequest, PhysioResponse
+import json
+import sys
+import time
 
-# Prototype knee angle scoring (not medical grades)
-ANGLE_THRESHOLDS = [
-    (90, "PERFECT", 100.0),
-    (100, "PERFECT", 95.0),
-    (115, "GOOD", 80.0),
-    (130, "OKAY", 60.0),
-    (145, "LOW", 40.0),
-    (180, "LOW", 20.0),
-]
+sys.path.insert(0, ".")
+
+from app.schemas import FeasibilityRequest, PatientConstraints, RecoveryTask
+from app.scheduler import evaluate_feasibility
 
 
-def _angle_to_score_and_label(angle: float) -> tuple:
-    for threshold, label, score in ANGLE_THRESHOLDS:
-        if angle <= threshold:
-            return score, label
-    return 10.0, "LOW"
+def run_benchmark():
+    print("=" * 60)
+    print("PUNARVAVA Feasibility Solver Benchmark")
+    print("Synthetic scenarios only - no real patient data")
+    print("=" * 60)
 
+    with open("data/synthetic_scenarios.json") as f:
+        scenarios = json.load(f)
 
-def calculate_angle_from_landmarks(hip: tuple, knee: tuple, ankle: tuple) -> float:
-    """
-    Calculate joint angle in degrees from three 2D landmark points.
-    Uses dot product angle at the knee between hip-knee and ankle-knee vectors.
-    """
-    v1 = (hip[0] - knee[0], hip[1] - knee[1])
-    v2 = (ankle[0] - knee[0], ankle[1] - knee[1])
+    tp = tn = fp = fn = 0
+    latencies = []
 
-    dot = v1[0] * v2[0] + v1[1] * v2[1]
-    mag1 = math.sqrt(v1[0] ** 2 + v1[1] ** 2)
-    mag2 = math.sqrt(v2[0] ** 2 + v2[1] ** 2)
+    for s in scenarios:
+        req = FeasibilityRequest(
+            tasks=[RecoveryTask(**t) for t in s["tasks"]],
+            constraints=PatientConstraints(**s["constraints"]),
+        )
+        expected_conflict = s["has_planted_conflict"]
 
-    if mag1 == 0 or mag2 == 0:
-        return 180.0
+        t0 = time.time()
+        result = evaluate_feasibility(req)
+        latencies.append((time.time() - t0) * 1000)
 
-    cos_angle = max(-1.0, min(1.0, dot / (mag1 * mag2)))
-    return math.degrees(math.acos(cos_angle))
+        got_conflict = result.status == "INFEASIBLE"
 
+        if expected_conflict and got_conflict:
+            tp += 1
+        elif not expected_conflict and not got_conflict:
+            tn += 1
+        elif not expected_conflict and got_conflict:
+            fp += 1
+        else:
+            fn += 1
 
-def score_knee_angle(req: PhysioRequest) -> PhysioResponse:
-    """
-    Score knee angle as a prototype movement quality label.
-    SAFETY: Output is explicitly labelled as a prototype signal, NOT a diagnosis.
-    """
-    score, label = _angle_to_score_and_label(req.knee_angle_degrees)
-    return PhysioResponse(
-        score=score,
-        label=label,
-        note=(
-            f"Prototype movement quality signal for knee angle {req.knee_angle_degrees:.1f}°. "
-            "Not a medical diagnosis. Consult a qualified physiotherapist."
-        ),
+        # Safety check: tasks must NEVER be deleted
+        assert len(result.preserved_tasks) == len(s["tasks"]), (
+            f"SAFETY VIOLATION: Tasks deleted in {s['scenario_id']}!"
+        )
+
+    total = len(scenarios)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    f1 = (
+        2 * precision * recall / (precision + recall)
+        if (precision + recall) > 0
+        else 0.0
     )
+    accuracy = (tp + tn) / total if total > 0 else 0.0
+
+    print(f"\nTotal scenarios: {total}")
+    print(f"True Positives:  {tp} (conflicts correctly detected)")
+    print(f"True Negatives:  {tn} (feasible correctly identified)")
+    print(f"False Positives: {fp}")
+    print(f"False Negatives: {fn}")
+    print(f"\nAccuracy:  {accuracy:.1%}")
+    print(f"Precision: {precision:.1%}")
+    print(f"Recall:    {recall:.1%}")
+    print(f"F1 Score:  {f1:.1%}")
+    print(f"\nAvg latency: {sum(latencies) / len(latencies):.1f} ms")
+    print(f"Max latency: {max(latencies):.1f} ms")
+    print("\nSafety: All tasks preserved PASSED")
+    print("\nNote: Metrics on synthetic planted-conflict scenarios.")
+    print("They demonstrate constraint detection, not clinical efficacy.")
 
 
-def analyze_physio_from_image(image_path: str) -> PhysioResponse:
-    """
-    Extract hip, knee, and ankle landmarks from an image using MediaPipe Pose
-    and return a movement quality score.
-    """
-    import cv2
-    import mediapipe as mp
-
-    mp_pose = mp.solutions.pose
-    with mp_pose.Pose(static_image_mode=True) as pose:
-        image = cv2.imread(image_path)
-        if image is None:
-            raise ValueError("Could not read image file.")
-
-        results = pose.process(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
-        if not results.pose_landmarks:
-            raise ValueError("No pose landmarks detected.")
-
-        lm = results.pose_landmarks.landmark
-        hip = (lm[24].x, lm[24].y)
-        knee = (lm[26].x, lm[26].y)
-        ankle = (lm[28].x, lm[28].y)
-
-        angle = calculate_angle_from_landmarks(hip, knee, ankle)
-        return score_knee_angle(PhysioRequest(knee_angle_degrees=angle))
+if __name__ == "__main__":
+    run_benchmark()
+```[cite: 20, 21]
