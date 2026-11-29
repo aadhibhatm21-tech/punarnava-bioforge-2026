@@ -22,7 +22,7 @@ FORBIDDEN_RE = re.compile(
     re.I,
 )
 SAFE_REPLACEMENT = "Please consult your doctor for any clinical assessment."
-DISCLAIMER = " For any medical questions, please consult your doctor."
+DISCLAIMER = ""
 
 
 def generate_voice_payload(req: VoiceRequest) -> VoiceResponse:

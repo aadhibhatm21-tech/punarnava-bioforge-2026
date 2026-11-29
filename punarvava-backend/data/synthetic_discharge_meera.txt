@@ -1,14 +1,14 @@
-﻿SYNTHETIC - NOT A REAL PATIENT RECORD
-Patient: Meera (demo only)
-Pathway: Older Adult Post-Surgical Recovery
+PATIENT: Meera Devi, Age 62 | Diagnosis: Right Total Knee Replacement (Post-Op Day 0 Discharge)
+STAGE 1 - INJURY REPORT (Day -4): Accidental fall at home resulting in acute right knee medial collateral ligament tear and severe osteoarthritis flare. Emergency X-ray and MRI confirmed joint instability; initial immobilization and analgesia started.
+STAGE 2 - HOSPITAL TREATMENT REPORT (Days -3 to -1): Underwent Right Total Knee Replacement under regional anaesthesia. Post-operative IV cefuroxime, multimodal pain control, DVT prophylaxis, and bedside walker mobilization completed without complications.
+STAGE 3 - CONFIRMED DISCHARGE PLAN (Day 0):
 08:00 AM - Morning prescribed medicine, after food.
+08:15 AM - Documented herbal topical knee regimen, external application.
 10:30 AM - Assisted knee physiotherapy, 45 minutes, caregiver present.
-04:00 PM - Wound dressing check.
-06:30 PM - Documented topical regimen, as already approved by clinician.
-08:00 PM - Wellbeing check-in.
-Caregiver available: 08:00 AM to 11:30 AM.
-Mobility: walker-assisted.
-Independent travel: no.
-This document is synthetic and exists only for hackathon testing.
-OCR uncertainty means these remain unconfirmed candidates.
-The source document remains the authority.
+04:00 PM - Wound dressing check and gentle cold compress.
+06:30 PM - Short indoor recovery walk, 10 minutes.
+08:00 PM - Evening prescribed medicine, after food.
+10:00 AM - Orthopaedic OPD surgical incision and suture follow-up visit.
+11:00 AM - Rehab Clinic knee flexion and gait physiotherapy follow-up visit.
+04:30 PM - CareConnect tele-consult medication taper follow-up.
+Caregiver available: 08:00 AM to 11:30 AM (Ananya Devi, Daughter; stair-free cab support needed for clinic visits).

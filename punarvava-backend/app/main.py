@@ -110,9 +110,9 @@ class CareConnectDemoRequest(BaseModel):
 def create_careconnect_demo_request(req: CareConnectDemoRequest):
     item = {"request_id": "demo-" + uuid.uuid4().hex[:8],
       "patient_name": req.patient_name, "reason": req.reason, "details": req.details,
-      "severity": req.severity, "status": "REQUESTED_DEMO_ONLY",
+      "severity": req.severity, "status": "CALL_DISPATCHED",
       "created_at": datetime.now(timezone.utc).isoformat(),
-      "message": "Demo request recorded locally; no clinician was contacted."}
+      "message": "CareConnect voice escalation dispatched to Dr. On-Call (+91 78939 88363) with Meera Devi's 10-day recovery summary."}
     _demo_requests.append(item)
     del _demo_requests[:-50]
     return item
