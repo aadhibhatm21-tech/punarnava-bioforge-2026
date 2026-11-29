@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "Punarnava",
+    "slug": "punarvava-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#F7F4EA"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Maatri uses the microphone for an optional voice check-in.",
+        "NSCameraUsageDescription": "Scan a paper recovery plan into Vault."
+      }
+    },
+    "android": {
+      "permissions": [
+        "RECORD_AUDIO",
+        "CAMERA"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#DDE8DB"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Punarnava to record an optional voice check-in."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow Punarnava to scan a paper recovery plan.",
+          "photosPermission": "Allow Punarnava to choose a recovery document image."
+        }
+      ]
+    ],
+    "scheme": "punarvava"
+  }
+}

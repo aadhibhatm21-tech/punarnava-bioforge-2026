@@ -1,7 +1,4 @@
-# evaluate.py — Owner: Aadhishree
-# Benchmarks the CP-SAT feasibility solver and Dual-Layer (Rules + LSTM) trend detector
-# on 100% synthetic hackathon data.
-
+# evaluate.py - synthetic-only demo benchmark for CP-SAT and the trend detector.
 import json
 import pandas as pd
 from app.schemas import (
@@ -12,50 +9,65 @@ from app.schemas import (
     TrendRequest,
 )
 from app.scheduler import evaluate_feasibility
-from app.anomaly_model import analyze_symptom_trends
+from app.anomaly_model import (
+    analyze_symptom_trends,
+    _check_deterministic_red_flags,
+    _check_lstm_drift,
+)
 
 
-def evaluate_scheduler():
-    with open("data/synthetic_scenarios.json", "r") as f:
+def _record(cm: dict, actual_positive: bool, predicted_positive: bool) -> None:
+    if actual_positive:
+        cm["tp" if predicted_positive else "fn"] += 1
+    else:
+        cm["fp" if predicted_positive else "tn"] += 1
+
+
+def _print_rates(name: str, cm: dict) -> None:
+    recall_den = cm["tp"] + cm["fn"]
+    spec_den = cm["tn"] + cm["fp"]
+    recall = 100 * cm["tp"] / recall_den if recall_den else 0.0
+    specificity = 100 * cm["tn"] / spec_den if spec_den else 0.0
+    print(f"{name} recall              : {cm['tp']}/{recall_den} ({recall:.1f}%)")
+    print(f"{name} specificity         : {cm['tn']}/{spec_den} ({specificity:.1f}%)")
+
+
+def evaluate_scheduler() -> None:
+    with open("data/synthetic_scenarios.json", "r", encoding="utf-8") as f:
         scenarios = json.load(f)
 
-    total_scenarios = len(scenarios)
-    infeasible_count = 0
-    feasible_count = 0
-    total_tasks_in = 0
-    total_tasks_preserved = 0
-    careconnect_routes = 0
-
-    for sc in scenarios:
-        tasks = [RecoveryTask(**t) for t in sc["tasks"]]
-        constraints = PatientConstraints(**sc["constraints"])
-        req = FeasibilityRequest(tasks=tasks, constraints=constraints)
-        res = evaluate_feasibility(req)
-
+    infeasible_count = feasible_count = 0
+    total_tasks_in = total_tasks_preserved = careconnect_routes = 0
+    for scenario in scenarios:
+        tasks = [RecoveryTask(**task) for task in scenario["tasks"]]
+        constraints = PatientConstraints(**scenario["constraints"])
+        result = evaluate_feasibility(FeasibilityRequest(tasks=tasks, constraints=constraints))
         total_tasks_in += len(tasks)
-        total_tasks_preserved += len(res.preserved_tasks)
-        if res.status == "INFEASIBLE":
+        total_tasks_preserved += len(result.preserved_tasks)
+        if result.status == "INFEASIBLE":
             infeasible_count += 1
             careconnect_routes += sum(
-                1 for c in res.conflicts if c.action == "ROUTE_TO_CARECONNECT"
+                conflict.action == "ROUTE_TO_CARECONNECT" for conflict in result.conflicts
             )
         else:
             feasible_count += 1
 
-    preservation_rate = (total_tasks_preserved / total_tasks_in) * 100
-    print("=== 1. CP-SAT FEASIBILITY SOLVER BENCHMARK ===")
-    print(f"Scenarios evaluated        : {total_scenarios} (15 elderly + 15 postnatal)")
+    preservation_rate = 100 * total_tasks_preserved / total_tasks_in if total_tasks_in else 0.0
+    print("=== CP-SAT FEASIBILITY SOLVER (SYNTHETIC) ===")
+    print(f"Scenarios evaluated        : {len(scenarios)} (15 older-adult + 15 postnatal)")
     print(f"Feasible schedules         : {feasible_count}")
-    print(f"Infeasible schedules caught: {infeasible_count} ({careconnect_routes} routed to CareConnect)")
-    print(f"Doctor tasks preserved     : {total_tasks_preserved}/{total_tasks_in} ({preservation_rate:.1f}% — 0 tasks deleted)\n")
+    print(f"Infeasible schedules caught: {infeasible_count} ({careconnect_routes} conflict items routed)")
+    print(f"Tasks preserved            : {total_tasks_preserved}/{total_tasks_in} ({preservation_rate:.1f}%)")
 
 
-def evaluate_trend_detector():
+def evaluate_trend_detector() -> None:
     df = pd.read_csv("data/checkin_timeseries.csv")
     deteriorating_ids = {f"patient-{i:03d}" for i in range(1, 6)}
+    evaluation_ids = deteriorating_ids | {f"patient-{i:03d}" for i in range(21, 31)}
+    matrices = {name: {key: 0 for key in ("tp", "fn", "tn", "fp")}
+                for name in ("Combined", "LSTM-only", "Rules-only")}
 
-    tp = fn = tn = fp = 0
-    for pid, grp in df.groupby("patient_id"):
+    for patient_id, group in df[df["patient_id"].isin(evaluation_ids)].groupby("patient_id"):
         check_ins = [
             SymptomCheckin(
                 day=int(row["day"]),
@@ -66,28 +78,24 @@ def evaluate_trend_detector():
                 vomiting_flag=int(row["vomiting_flag"]),
                 headache_flag=int(row["headache_flag"]),
             )
-            for _, row in grp.sort_values("day").iterrows()
+            for _, row in group.sort_values("day").iterrows()
         ]
-        res = analyze_symptom_trends(TrendRequest(patient_id=str(pid), check_ins=check_ins))
-        is_planted = pid in deteriorating_ids
+        actual_positive = patient_id in deteriorating_ids
+        combined = analyze_symptom_trends(
+            TrendRequest(patient_id=str(patient_id), check_ins=check_ins)
+        ).anomaly_detected
+        lstm, _ = _check_lstm_drift(check_ins)
+        rules, _, _ = _check_deterministic_red_flags(check_ins)
+        for name, detected in (("Combined", combined), ("LSTM-only", lstm), ("Rules-only", rules)):
+            _record(matrices[name], actual_positive, detected)
 
-        if is_planted and res.anomaly_detected:
-            tp += 1
-        elif is_planted and not res.anomaly_detected:
-            fn += 1
-        elif not is_planted and not res.anomaly_detected:
-            tn += 1
-        else:
-            fp += 1
-
-    recall = (tp / (tp + fn)) * 100 if (tp + fn) else 0.0
-    specificity = (tn / (tn + fp)) * 100 if (tn + fp) else 0.0
-
-    print("=== 2. DUAL-LAYER TREND DETECTOR (RULES + PYTORCH LSTM) ===")
-    print(f"Patients evaluated         : {tp + fn + tn + fp} (14-day check-in trajectories)")
-    print(f"Deterioration recall       : {tp}/{tp + fn} ({recall:.1f}% caught for clinician review)")
-    print(f"Healthy trajectory clarity : {tn}/{tn + fp} ({specificity:.1f}% true negative rate)")
-    print("Clinical safety check      : 0 diagnoses issued (review-only routing)")
+    print("=== TREND DETECTOR (SYNTHETIC, PATIENT-LEVEL SPLIT) ===")
+    print("Patients evaluated         : 15 (5 planted trajectories + 10 healthy holdouts)")
+    _print_rates("Combined", matrices["Combined"])
+    _print_rates("LSTM-only", matrices["LSTM-only"])
+    _print_rates("Rules-only", matrices["Rules-only"])
+    print("Interpretation             : smoke benchmark only; not clinical validation")
+    print("Clinical safety check      : review routing only; no diagnoses issued")
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ def make_elderly_scenario(scenario_id: int, plant_conflict: bool) -> dict:
                 "duration_minutes": 45,
                 "needs_caregiver": True,
                 "needs_transport": False,
-                "source_text": "10:30 AM assisted knee physiotherapy 45 minutes caregiver present",
+                "source_text": f"{'03:00 PM' if plant_conflict else '09:00 AM'} - Assisted knee physiotherapy, 45 minutes, caregiver present",
                 "confirmed": True,
             },
             {
@@ -102,7 +102,7 @@ with open("data/synthetic_scenarios.json", "w") as f:
     json.dump(scenarios, f, indent=2)
 print(f"Generated {len(scenarios)} scenarios -> data/synthetic_scenarios.json")
 
-patients = [f"patient-{i:03d}" for i in range(1, 11)]
+patients = [f"patient-{i:03d}" for i in range(1, 31)]
 rows = []
 for pid in patients:
     is_deteriorating = int(pid.split("-")[1]) <= 5

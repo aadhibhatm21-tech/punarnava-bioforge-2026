@@ -2,7 +2,7 @@
 # Owner: Aadhishree
 # DO NOT change field names without a PR reviewed by all three
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 
 
@@ -84,11 +84,12 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     route_to_careconnect: bool
+    answer_source: str = "retrieval_fallback"  # gemini | retrieval_fallback | safety_rule
     disclaimer: str = "This is a prototype recovery coordination tool, not a clinical device."
 
 
 class PhysioRequest(BaseModel):
-    knee_angle_degrees: float
+    knee_angle_degrees: float = Field(ge=0, le=180)
 
 
 class PhysioResponse(BaseModel):
@@ -98,10 +99,10 @@ class PhysioResponse(BaseModel):
 
 
 class MedicationEntry(BaseModel):
-    name: str
-    system: str                # "allopathy" | "ayurveda" | "homeopathy" | "yoga"
-    time: str                  # "HH:MM"
-    duration_minutes: int
+    name: str = Field(min_length=1, max_length=120)
+    system: str = Field(min_length=1, max_length=80)
+    time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")  # 24-hour HH:MM
+    duration_minutes: int = Field(gt=0, le=1440)
 
 
 class IntegrativeRequest(BaseModel):

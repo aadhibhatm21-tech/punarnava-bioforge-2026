@@ -1,0 +1,11 @@
+node_modules/
+.expo/
+dist/
+web-build/
+.env
+.env.*
+!.env.example
+*.log
+punarvava-backend/venv/
+punarvava-backend/__pycache__/
+punarvava-backend/.pytest_cache/

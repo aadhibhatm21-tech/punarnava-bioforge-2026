@@ -1,108 +1,150 @@
-import os
-import re
+# Discharge extraction and grounded retrieval for Maatri.
+import os, re
 from typing import List, Optional
-from app.schemas import (ExtractionRequest, ExtractionResponse, RecoveryTask,
-                         ChatRequest, ChatResponse)
+from app.schemas import ExtractionRequest, ExtractionResponse, RecoveryTask, ChatRequest, ChatResponse
 
-# ---------- OCR (image -> raw text) ----------
-def ocr_image_to_text(image_path: str) -> str:
-    import pytesseract                       # imported here so the app still runs without it
-    from PIL import Image
-    pytesseract.pytesseract.tesseract_cmd = os.getenv(
-        "TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe")
-    return pytesseract.image_to_string(Image.open(image_path))
-
-# ---------- Extraction (raw text -> candidate tasks) ----------
-DEFAULT_DURATION_MIN = 15   # ASSUMPTION, not from the document. See section 8.
-
-# "08:00 AM - Morning medicine"  ->  groups: hour, minute, AM/PM, task text
-LINE_RE = re.compile(r'^\s*(\d{1,2})[:.](\d{2})\s*(AM|PM)\s*[-–—]\s*(.+?)\s*$', re.IGNORECASE)
-CAREGIVER_RE = re.compile(r'\bcaregiver present\b|\bassisted\b|\bwith (?:a )?caregiver\b', re.IGNORECASE)
-NO_CAREGIVER_RE = re.compile(r'\b(?:no|without)\s+caregiver\b', re.IGNORECASE)
-TRANSPORT_RE = re.compile(r'\b(?:clinic|hospital|transport|appointment|follow-up|visit)\b', re.IGNORECASE)
-DURATION_RE = re.compile(r'(\d+)\s*min', re.IGNORECASE)
+DEFAULT_DURATION_MIN = 15
+LINE_RE = re.compile(r"^\s*(\d{1,2})[:.](\d{2})\s*(AM|PM)\s*[-–—]\s*(.+?)\s*$", re.I)
+CAREGIVER_RE = re.compile(r"\bcaregiver present\b|\bassisted\b|\bwith (?:a )?caregiver\b", re.I)
+NO_CAREGIVER_RE = re.compile(r"\b(?:no|without)\s+caregiver\b", re.I)
+TRANSPORT_RE = re.compile(r"\b(?:clinic|hospital|transport|appointment|follow-up|visit)\b", re.I)
+DURATION_RE = re.compile(r"(\d+)\s*min", re.I)
 
 def _to_24h(hour: int, minute: int, ampm: str) -> Optional[str]:
-    if not (1 <= hour <= 12 and 0 <= minute <= 59):
-        return None                           # OCR garbage like "27:99 PM" -> reject, don't guess
-    ampm = ampm.upper()
-    if ampm == "PM" and hour != 12: hour += 12
-    if ampm == "AM" and hour == 12: hour = 0
+    if not (1 <= hour <= 12 and 0 <= minute <= 59): return None
+    if ampm.upper() == "PM" and hour != 12: hour += 12
+    if ampm.upper() == "AM" and hour == 12: hour = 0
     return f"{hour:02d}:{minute:02d}"
 
 def _extract_tasks(text: str, document_id: str) -> List[RecoveryTask]:
     tasks = []
     for line in text.splitlines():
         m = LINE_RE.match(line)
-        if not m:
-            continue                          # lines that don't look like a timed task are skipped
-        hh, mm, ampm, name = int(m[1]), int(m[2]), m[3], m[4]
-        start = _to_24h(hh, mm, ampm)
-        if start is None:
-            continue
-        dur = DURATION_RE.search(name)
-        tasks.append(RecoveryTask(
-            id=f"{document_id}-task-{len(tasks)+1:03d}",
-            name=name,
-            start_time=start,
-            duration_minutes=int(dur[1]) if dur else DEFAULT_DURATION_MIN,
-            needs_caregiver=bool(CAREGIVER_RE.search(name)) and not NO_CAREGIVER_RE.search(name),
-            needs_transport=bool(TRANSPORT_RE.search(name)),
-            source_text=line.strip(),         # verbatim original line, always
-            confirmed=False,                  # a human flips this, never code
-        ))
+        if not m: continue
+        start = _to_24h(int(m[1]), int(m[2]), m[3])
+        if start is None: continue
+        name = m[4]
+        duration = DURATION_RE.search(name)
+        tasks.append(RecoveryTask(id=f"{document_id}-task-{len(tasks)+1:03d}",
+            name=name, start_time=start, duration_minutes=int(duration[1]) if duration else DEFAULT_DURATION_MIN,
+            needs_caregiver=bool(CAREGIVER_RE.search(name)) and not bool(NO_CAREGIVER_RE.search(name)),
+            needs_transport=bool(TRANSPORT_RE.search(name)), source_text=line.strip(), confirmed=False))
     return tasks
 
 def extract_tasks_from_text(req: ExtractionRequest) -> ExtractionResponse:
-    return ExtractionResponse(
-        source_document_id=req.document_id,
-        tasks=_extract_tasks(req.text, req.document_id),
-        human_confirmation_required=True,
-    )
+    return ExtractionResponse(source_document_id=req.document_id,
+        tasks=_extract_tasks(req.text.lstrip("\ufeff"), req.document_id), human_confirmation_required=True)
 
-# ---------- Chat (rules first, optional LLM, output guard always) ----------
-UNSAFE_OUTPUT_RE = re.compile(
-    r'\bdiagnos|\byou (?:have|are suffering)\b|\b(?:increase|decrease|double|halve|skip|stop taking)\b.{0,30}\b(?:dose|medicine|tablet|medication)\b'
-    r'|\bsafe to (?:take|combine|mix)\b|\binteract', re.IGNORECASE)
-FALLBACK = ("I can only help with your confirmed recovery plan. "
-            "For medical questions, please consult your doctor or tap CareConnect.")
+def extract_tasks_from_file(filename: str, content_type: str, data: bytes) -> str:
+    suffix = os.path.splitext(filename.lower())[1]
+    if suffix == ".pdf" or content_type == "application/pdf":
+        try:
+            from io import BytesIO
+            from pypdf import PdfReader
+            return "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(data)).pages)
+        except ImportError as exc:
+            raise RuntimeError("Install backend requirements to read PDF files.") from exc
+        except Exception as exc:
+            raise ValueError(f"Could not read PDF: {exc}") from exc
+    if suffix in {".txt", ".md", ".csv"} or content_type.startswith("text/"):
+        return data.decode("utf-8-sig", errors="replace")
+    if content_type.startswith("image/") or suffix in {".png", ".jpg", ".jpeg", ".webp"}:
+        try:
+            from io import BytesIO
+            from PIL import Image
+            import pytesseract
+            if os.getenv("TESSERACT_CMD"):
+                pytesseract.pytesseract.tesseract_cmd = os.environ["TESSERACT_CMD"]
+            return pytesseract.image_to_string(Image.open(BytesIO(data)))
+        except ImportError as exc:
+            raise RuntimeError("Install Pillow/pytesseract and the Tesseract OCR app.") from exc
+        except Exception as exc:
+            if "tesseract" in str(exc).lower() or "not installed" in str(exc).lower():
+                raise RuntimeError("Install Tesseract OCR and set TESSERACT_CMD in backend/.env.") from exc
+            raise ValueError(f"Could not OCR image: {exc}") from exc
+    raise ValueError("Use PDF, TXT, Markdown, CSV, PNG, JPG, or WEBP.")
+
+UNSAFE_OUTPUT_RE = re.compile(r"\b(?:you are diagnosed with|you have been diagnosed with|you likely have|you probably have|this indicates you have|this means you have|diagnosis:)\b|\b(?:start|increase|decrease|double|halve|skip|stop)\s+(?:taking\s+)?(?:your\s+)?(?:dose|medicine|medication|tablet|pill)\b|\bsafe to (?:take|combine|mix)\b|\b(?:will|can|may) interact with\b", re.I)
+MEDICAL_CHANGE_RE = re.compile(r"\b(?:change|skip|stop|increase|decrease|double|halve)\b.{0,35}\b(?:medicine|medication|dose|tablet|pill)\b", re.I)
+FALLBACK = "I can only answer from the recovery plan you confirmed. For medical advice or anything not covered there, please contact your doctor or request CareConnect."
+
+def _retrieve_context(document: str, question: str, limit: int = 4) -> list[str]:
+    chunks = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\\n+|\n+", document) if s.strip()]
+    terms = set(re.findall(r"[a-z0-9]{3,}", question.lower()))
+    ranked = []
+    for i, chunk in enumerate(chunks):
+        words = set(re.findall(r"[a-z0-9]{3,}", chunk.lower()))
+        score = sum(len(token) for token in terms & words)
+        ranked.append((score, i, chunk))
+    ranked = [item for item in ranked if item[0] > 0]
+    ranked.sort(key=lambda x: (-x[0], x[1]))
+    return [item[2] for item in ranked[:limit]]
 
 def _rule_based_answer(req: ChatRequest) -> Optional[ChatResponse]:
-    q = req.question.lower()
-    alerts = req.alerts or {}
+    q, alerts = req.question.lower(), req.alerts or {}
     if alerts.get("anomaly_detected") or alerts.get("status") == "INFEASIBLE":
-        return ChatResponse(answer="I've noticed something in your plan that needs a professional's review. Please tap CareConnect.", route_to_careconnect=True)
-    if any(w in q for w in ["conflict", "problem", "schedule"]):
-        return ChatResponse(answer="Let's check your plan with a professional. Please tap CareConnect.", route_to_careconnect=True)
-    if any(w in q for w in ["medicine", "medication", "tablet", "pill"]):
-        return ChatResponse(answer="Please follow the timings in your confirmed plan. For any change, ask your doctor.", route_to_careconnect=False)
+        return ChatResponse(answer="This needs professional review. Please request CareConnect support.", route_to_careconnect=True)
+    if MEDICAL_CHANGE_RE.search(q):
+        return ChatResponse(answer="Please do not change a medicine or dose based on this demo. Follow your clinician's written plan and contact your doctor.", route_to_careconnect=True)
+    if any(w in q for w in ("pain","fever","bleeding","wound","vomit","symptom","worse","medicine","medication","dose")):
+        return ChatResponse(answer="I cannot assess symptoms or advise on medicines. Please contact your doctor or request CareConnect support.", route_to_careconnect=True)
     return None
 
-def _llm_answer(req: ChatRequest) -> Optional[str]:
-    key = os.getenv("GEMINI_API_KEY")
-    if not key:
+def _llm_answer(req: ChatRequest, evidence: list[str]) -> Optional[str]:
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not key or not evidence:
         return None
     try:
-        from google import genai              # NEW SDK: pip install google-genai (verify in Google's docs)
-        client = genai.Client(api_key=key)
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(
+            api_key=key,
+            http_options=types.HttpOptions(
+                timeout=12000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
         prompt = (
-            "You are a recovery-plan assistant. Use ONLY the confirmed text below. "
-            "Never diagnose, never change doses/timings, never comment on AYUSH remedies. "
-            "If unsure say: I am not sure - please consult your doctor. Be brief and warm.\n\n"
-            f"CONFIRMED TEXT:\n{req.confirmed_discharge_text}\n\nQUESTION:\n{req.question}")
-        return client.models.generate_content(
-            model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),   # confirm current name in docs
-            contents=prompt).text
-    except Exception as e:
-        print(f"LLM error, using fallback: {e}")
+            "You are Maatri, a warm recovery-plan explainer. Use only facts explicitly present "
+            "in retrieved excerpts. Never diagnose, triage, recommend medicine, alter dose/schedule, or "
+            "infer missing facts. If excerpts do not answer, say so and direct the person to their clinician. "
+            "Keep under 80 words.\n\nEXCERPTS:\n- "
+            + "\n- ".join(evidence[:4])
+            + f"\n\nQUESTION: {req.question}"
+        )
+        primary = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+        fallback = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
+        for index, model in enumerate(dict.fromkeys((primary, fallback)), start=1):
+            try:
+                result = client.models.generate_content(model=model, contents=prompt)
+                answer = getattr(result, "text", None)
+                if answer:
+                    if index > 1:
+                        print("Gemini primary unavailable; fallback model answered the grounded RAG request.")
+                    return answer
+            except Exception as exc:
+                print(f"Gemini model path {index} unavailable ({type(exc).__name__}).")
+        return None
+    except Exception as exc:
+        print(f"Gemini unavailable; using grounded fallback ({type(exc).__name__}).")
         return None
 
 def chat_with_companion(req: ChatRequest) -> ChatResponse:
+    evidence = _retrieve_context(req.confirmed_discharge_text, req.question)
     rule = _rule_based_answer(req)
     if rule:
-        return rule
-    answer = _llm_answer(req)
-    if not answer or UNSAFE_OUTPUT_RE.search(answer):   # prompt rules are requests; this check enforces them
-        answer = FALLBACK
-    route = "careconnect" in answer.lower()
-    return ChatResponse(answer=answer, route_to_careconnect=route)
+        return ChatResponse(
+            answer=rule.answer,
+            route_to_careconnect=True,
+            answer_source="safety_rule",
+        )
+    if not evidence:
+        return ChatResponse(answer=FALLBACK, route_to_careconnect=True, answer_source="retrieval_fallback")
+    answer = _llm_answer(req, evidence)
+    answer_source = "gemini" if answer else "retrieval_fallback"
+    if not answer or UNSAFE_OUTPUT_RE.search(answer):
+        answer = "The confirmed plan says: " + evidence[0]
+        answer_source = "retrieval_fallback"
+    return ChatResponse(answer=answer, route_to_careconnect=False, answer_source=answer_source)
+

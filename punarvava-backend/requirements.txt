@@ -4,6 +4,8 @@ pydantic
 python-multipart
 pytesseract
 pillow
+pypdf
+mediapipe==0.10.35
 ortools
 torch
 numpy
@@ -12,3 +14,4 @@ scikit-learn
 httpx
 pytest
 python-dotenv
+google-genai

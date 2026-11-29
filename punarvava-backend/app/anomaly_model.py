@@ -1,6 +1,6 @@
 # app/anomaly_model.py — Owner: Aadhishree
 # Dual-Layer Symptom Trend Analyzer:
-#   Layer 1: Deterministic clinical red-flag rules (100% recall on acute danger)
+#   Layer 1: Deterministic red-flag rules route synthetic examples for review
 #   Layer 2: PyTorch LSTM Autoencoder (catches subtle multi-variable recovery drift)
 # SAFETY: Outputs a "review needed" signal for CareConnect, NEVER a diagnosis.
 
@@ -50,13 +50,13 @@ def _build_windows(sequences: list[np.ndarray], seq_len: int = SEQ_LEN) -> np.nd
     return np.array(windows, dtype=np.float32)
 
 
-def _load_healthy_sequences() -> list[np.ndarray]:
+def _load_healthy_sequences(patient_ids: list[str]) -> list[np.ndarray]:
     csv_path = os.path.join(
         os.path.dirname(__file__), "..", "data", "checkin_timeseries.csv"
     )
     if os.path.exists(csv_path):
         df = pd.read_csv(csv_path)
-        healthy_df = df[df["patient_id"].isin([f"patient-{i:03d}" for i in range(6, 11)])]
+        healthy_df = df[df["patient_id"].isin(patient_ids)]
         seqs = []
         for _, grp in healthy_df.groupby("patient_id"):
             grp_sorted = grp.sort_values("day")
@@ -67,7 +67,7 @@ def _load_healthy_sequences() -> list[np.ndarray]:
     # Deterministic fallback healthy recovery curves
     rng = np.random.default_rng(42)
     seqs = []
-    for _ in range(5):
+    for _ in range(max(1, len(patient_ids))):
         days = np.arange(1, 15)
         pain = np.clip(3.0 - days * 0.1 + rng.normal(0, 0.3, size=14), 0.5, 10.0)
         temp = rng.uniform(36.5, 37.2, size=14)
@@ -84,8 +84,14 @@ def get_trained_lstm() -> dict:
     if _LSTM_CACHE:
         return _LSTM_CACHE
 
+    # Small CPU batches train faster without excessive BLAS thread overhead.
+    if torch.get_num_threads() > 1:
+        torch.set_num_threads(1)
+
     torch.manual_seed(42)
-    healthy_seqs = _load_healthy_sequences()
+    # Fit/calibrate at patient level to avoid reusing calibration data for training.
+    healthy_seqs = _load_healthy_sequences([f"patient-{i:03d}" for i in range(6, 16)])
+    calibration_seqs = _load_healthy_sequences([f"patient-{i:03d}" for i in range(16, 21)])
     windows = _build_windows(healthy_seqs, SEQ_LEN)
 
     mean = windows.mean(axis=(0, 1))
@@ -111,8 +117,15 @@ def get_trained_lstm() -> dict:
         per_window_mse = ((recon - x_tensor) ** 2).mean(dim=(1, 2)).numpy()
 
     threshold = float(np.max(per_window_mse) * 1.25)
+    if calibration_seqs:
+        calibration_windows = _build_windows(calibration_seqs, SEQ_LEN)
+        calibration_tensor = torch.tensor((calibration_windows - mean) / std, dtype=torch.float32)
+        with torch.no_grad():
+            calibration_recon = model(calibration_tensor)
+            calibration_mse = ((calibration_recon - calibration_tensor) ** 2).mean(dim=(1, 2)).numpy()
+        threshold = float(np.max(calibration_mse) * 1.25)
     _LSTM_CACHE.update(
-        {"model": model, "mean": mean, "std": std, "threshold": threshold}
+        {"model": model, "mean": mean, "std": std, "threshold": threshold, "threshold_source": "synthetic patient-016..020 calibration"}
     )
     return _LSTM_CACHE
 
@@ -186,39 +199,33 @@ def _check_deterministic_red_flags(check_ins) -> tuple:
                 if max_severity == "NORMAL":
                     max_severity = "REVIEW_NEEDED"
 
-    # Rule 3: Pain increasing for 3+ consecutive days
+    # Rule 3: Meaningful pain rise across three consecutive daily reports.
     pains = [(c.day, c.pain) for c in sorted_cins]
-    streak = 1
-    for i in range(1, len(pains)):
-        if pains[i][1] > pains[i - 1][1]:
-            streak += 1
-            if streak >= 3:
-                reasons.append(
-                    f"Pain score increasing for {streak} consecutive days "
-                    f"(ending day {pains[i][0]}) — review needed."
-                )
-                if max_severity == "NORMAL":
-                    max_severity = "REVIEW_NEEDED"
-                break
-        else:
-            streak = 1
+    for i in range(2, len(pains)):
+        window = pains[i - 2:i + 1]
+        consecutive = window[1][0] == window[0][0] + 1 and window[2][0] == window[1][0] + 1
+        if consecutive and window[0][1] < window[1][1] < window[2][1] and window[2][1] - window[0][1] >= 2.0 and window[2][1] >= 6.0:
+            reasons.append(
+                f"Pain rose by at least 2 points across three consecutive days "
+                f"(ending day {window[2][0]}) — review needed."
+            )
+            if max_severity == "NORMAL":
+                max_severity = "REVIEW_NEEDED"
+            break
 
-    # Rule 4: Mobility declining for 3+ consecutive days
+    # Rule 4: Meaningful mobility decline across three consecutive daily reports.
     mobilities = [(c.day, c.mobility_score) for c in sorted_cins]
-    streak = 1
-    for i in range(1, len(mobilities)):
-        if mobilities[i][1] < mobilities[i - 1][1]:
-            streak += 1
-            if streak >= 3:
-                reasons.append(
-                    f"Mobility declining for {streak} consecutive days "
-                    f"(ending day {mobilities[i][0]}) — physiotherapy review needed."
-                )
-                if max_severity == "NORMAL":
-                    max_severity = "REVIEW_NEEDED"
-                break
-        else:
-            streak = 1
+    for i in range(2, len(mobilities)):
+        window = mobilities[i - 2:i + 1]
+        consecutive = window[1][0] == window[0][0] + 1 and window[2][0] == window[1][0] + 1
+        if consecutive and window[0][1] > window[1][1] > window[2][1] and window[0][1] - window[2][1] >= 2.0 and window[2][1] <= 4.0:
+            reasons.append(
+                f"Mobility fell by at least 2 points across three consecutive days "
+                f"(ending day {window[2][0]}) — physiotherapy review needed."
+            )
+            if max_severity == "NORMAL":
+                max_severity = "REVIEW_NEEDED"
+            break
 
     return bool(reasons), reasons, max_severity
 

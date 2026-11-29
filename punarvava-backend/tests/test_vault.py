@@ -44,3 +44,36 @@ def test_postnatal_file():
     visit = r.tasks[1]
     assert visit.start_time == "09:30" and visit.needs_caregiver and visit.needs_transport
     assert all(t.confirmed is False for t in r.tasks)
+
+def test_rag_reports_source_and_grounded_reply(monkeypatch):
+    import app.vault_rag as rag
+    from app.schemas import ChatRequest
+
+    request = ChatRequest(
+        confirmed_discharge_text="10:30 AM - Assisted knee physiotherapy, 45 minutes, caregiver present.",
+        alerts={},
+        question="When is physiotherapy?",
+    )
+    monkeypatch.setattr(rag, "_llm_answer", lambda req, evidence: "The plan lists physiotherapy at 10:30 AM.")
+    response = rag.chat_with_companion(request)
+    assert response.answer_source == "gemini"
+    assert "10:30" in response.answer
+    assert response.route_to_careconnect is False
+
+
+def test_rag_fallback_and_safety_routes_are_distinguishable(monkeypatch):
+    import app.vault_rag as rag
+    from app.schemas import ChatRequest
+
+    request = ChatRequest(
+        confirmed_discharge_text="10:30 AM - Assisted knee physiotherapy, caregiver present.",
+        alerts={},
+        question="When is physiotherapy?",
+    )
+    monkeypatch.setattr(rag, "_llm_answer", lambda req, evidence: None)
+    assert rag.chat_with_companion(request).answer_source == "retrieval_fallback"
+    safety = rag.chat_with_companion(
+        ChatRequest(confirmed_discharge_text="", alerts={}, question="I have a fever.")
+    )
+    assert safety.answer_source == "safety_rule"
+    assert safety.route_to_careconnect is True
