@@ -109,9 +109,9 @@ punarvava-bioforge-2026/
 | `/extract-discharge` | `POST` | Extract candidate tasks (`confirmed=false`) | Adit |
 | `/check-feasibility` | `POST` | Run CP-SAT feasibility check on schedule & constraints | Aadhishree |
 | `/analyze-trends` | `POST` | Detect symptom red flags & LSTM anomalies | Aadhishree |
-| `/evaluate-physio` | `POST` | Score knee angle (degrees) as prototype quality signal | Gaurika |
-| `/evaluate-physio/image` | `POST` | Extract knee angle from uploaded image via MediaPipe | Gaurika |
-| `/check-integrative` | `POST` | Flag Allopathy–AYUSH schedule overlaps & proximity | Gaurika |
+| `/evaluate-physio` | `POST` | Score knee angle (degrees) as prototype quality signal | Gaurikaa |
+| `/evaluate-physio/image` | `POST` | Extract knee angle from uploaded image via MediaPipe | Gaurikaa |
+| `/check-integrative` | `POST` | Flag Allopathy–AYUSH schedule overlaps & proximity | Gaurikaa |
 | `/chat` | `POST` | Guardrailed Q&A grounded in confirmed discharge text | Adit |
 | `/maatri/voice` | `POST` | Sanitized TTS-ready text + voice tone parameters | Adit |
 
